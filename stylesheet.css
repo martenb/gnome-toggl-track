@@ -1,0 +1,22 @@
+.panel-button .toggl-icon { icon-size: 0.95em; padding: 0; margin: 0; }
+.toggl-running { color: #e57cd8; }
+.toggl-idle { opacity: 0.55; }
+.toggl-menu { width: 27em; }
+.toggl-row { spacing: 6px; padding: 5px 12px; }
+.toggl-title { font-weight: bold; }
+.toggl-sub { font-size: 0.85em; opacity: 0.7; }
+.toggl-time { font-feature-settings: "tnum"; }
+.toggl-day { padding: 10px 12px 2px 12px; font-weight: bold; }
+.toggl-history { max-height: 26em; }
+.toggl-dialog { spacing: 8px; width: 26em; }
+.toggl-times { spacing: 12px; }
+.toggl-select { padding: 8px 10px; border-radius: 8px; background-color: rgba(128, 128, 128, 0.25); }
+.toggl-select:hover, .toggl-select:focus { background-color: rgba(128, 128, 128, 0.4); }
+.toggl-picker { spacing: 4px; padding: 6px; border-radius: 8px; background-color: rgba(128, 128, 128, 0.12); }
+.toggl-projects { max-height: 14em; }
+.toggl-project { padding: 7px 8px; border-radius: 6px; }
+.toggl-project:hover, .toggl-project:focus { background-color: rgba(128, 128, 128, 0.25); }
+.toggl-project-content { spacing: 8px; }
+.toggl-dot { width: 10px; height: 10px; border-radius: 5px; }
+.toggl-check { icon-size: 1em; }
+.toggl-error { color: #ff7b63; }

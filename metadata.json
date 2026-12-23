@@ -1,0 +1,7 @@
+{
+  "uuid": "toggl-track@local",
+  "name": "Toggl Track",
+  "description": "Track time with Toggl Track from the top bar.",
+  "shell-version": ["50"],
+  "url": "https://track.toggl.com"
+}

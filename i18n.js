@@ -1,0 +1,58 @@
+import GLib from 'gi://GLib';
+
+// shortcut: one built-in translation, switch to gettext once more languages are needed.
+const CZECH = {
+    'Edit time entry': 'Upravit měření',
+    'Description': 'Popis',
+    'Start': 'Začátek',
+    'End': 'Konec',
+    'Project': 'Projekt',
+    'Search projects': 'Hledat projekt',
+    'No matching project': 'Žádný projekt neodpovídá',
+    'Current project': 'Současný projekt',
+    'No project': 'Bez projektu',
+    'Cancel': 'Zrušit',
+    'Save': 'Uložit',
+    'New time entry': 'Nové měření',
+    'New entry with details': 'Nové měření s podrobnostmi',
+    'Start timer': 'Spustit',
+    'Delete': 'Smazat',
+    'Delete this entry? This cannot be undone.': 'Smazat tento záznam? Nejde to vrátit.',
+    'Back': 'Zpět',
+    'What are you working on? (Enter starts)': 'Na čem pracuješ? (Enter spustí)',
+    'New entry description': 'Popis nového měření',
+    'Last %d days': 'Posledních %d dní',
+    'Settings': 'Nastavení',
+    'API token is missing. Enter it in Settings.': 'Chybí API token. Zadej ho v Nastavení.',
+    'Toggl rejected the API token. Check it in Settings.': 'Toggl odmítl API token. Zkontroluj ho v Nastavení.',
+    'Toggl API request limit reached. Try again later.': 'Limit požadavků Toggl API je vyčerpaný. Zkus to později.',
+    'Toggl is not loaded yet. Open the menu and try again.': 'Toggl zatím není načtený. Otevři menu a zkus to znovu.',
+    'Could not start the timer': 'Měření se nespustilo',
+    'Could not stop the timer': 'Měření se nezastavilo',
+    'Could not load projects': 'Projekty se nenačetly',
+    'Timer is running': 'Měření běží',
+    'Timer is not running': 'Měření neběží',
+    'since': 'od',
+    'Stop': 'Zastavit',
+    'Start again': 'Spustit znovu',
+    '(no description)': '(bez popisu)',
+    'Edit': 'Upravit',
+    'Today': 'Dnes',
+    'Yesterday': 'Včera',
+    'Invalid time, use the format 8:15': 'Neplatný čas, použij tvar 8:15',
+    'Start is in the future.': 'Začátek je v budoucnosti.',
+    'End is before the start.': 'Konec je před začátkem.',
+    'End is in the future or before the start.': 'Konec je v budoucnosti nebo před začátkem.',
+    'Account': 'Účet',
+    'The token is stored in the GNOME keyring. Saving an empty value deletes it.': 'Token se uloží do klíčenky GNOME. Prázdná hodnota uložený token smaže.',
+    'Where to find the token': 'Kde token najdu',
+    'Toggl Track profile, at the very bottom': 'Profil v Toggl Track, úplně dole',
+    'Saved. Open the Toggl menu in the top bar.': 'Uloženo. Otevři menu Toggl v liště.',
+    'Token deleted.': 'Token smazán.',
+    'Saving failed': 'Uložení selhalo',
+};
+
+const isCzech = GLib.get_language_names()[0].startsWith('cs');
+
+export const LOCALE = isCzech ? 'cs-CZ' : 'en-GB';
+export const _ = text => (isCzech ? CZECH[text] : null) ?? text;
