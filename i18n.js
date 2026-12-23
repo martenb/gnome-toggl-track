@@ -26,7 +26,7 @@ const CZECH = {
     'API token is missing. Enter it in Settings.': 'Chybí API token. Zadej ho v Nastavení.',
     'Toggl rejected the API token. Check it in Settings.': 'Toggl odmítl API token. Zkontroluj ho v Nastavení.',
     'Toggl API request limit reached. Try again later.': 'Limit požadavků Toggl API je vyčerpaný. Zkus to později.',
-    'Toggl is not loaded yet. Open the menu and try again.': 'Toggl zatím není načtený. Otevři menu a zkus to znovu.',
+    'Toggl API request limit reached. Resets in %d min.': 'Limit požadavků Toggl API je vyčerpaný. Obnoví se za %d min.',
     'Could not start the timer': 'Měření se nespustilo',
     'Could not stop the timer': 'Měření se nezastavilo',
     'Could not load projects': 'Projekty se nenačetly',

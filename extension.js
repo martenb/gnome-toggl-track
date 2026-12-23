@@ -20,10 +20,12 @@ import {
 } from './lib.js';
 
 const API = 'https://api.track.toggl.com/api/v9';
-// Toggl allows as few as 30 requests per hour, so polling stays well below that.
-const POLL_SECONDS = 300;
+// Toggl allows 30 /me requests per hour on every plan, shared by all tools using the API.
+const POLL_SECONDS = 600;
 const MENU_REFRESH_MS = 120_000;
-const PROJECTS_CACHE_MS = 600_000;
+const PROJECTS_CACHE_MS = 3_600_000;
+// Polling stops below this, so the rest is left for the user's own actions.
+const POLL_QUOTA_RESERVE = 10;
 
 Gio._promisify(Soup.Session.prototype, 'send_and_read_async');
 Gio._promisify(Secret, 'password_lookup', 'password_lookup_finish');
@@ -33,18 +35,27 @@ function projectMeta(project) {
     return {project_name: project.id ? project.name : null, project_color: project.color};
 }
 
+// Everything loaded with one token.
+function emptyData(token) {
+    return {
+        token,
+        entries: [],
+        lastRefresh: 0,
+        projects: null,
+        projectsLoaded: 0,
+        workspaceId: null,
+        quotaRemaining: Infinity,
+        quotaResetAt: 0,
+    };
+}
+
 const Indicator = GObject.registerClass(
 class TogglIndicator extends PanelMenu.Button {
-    _init(openPreferences) {
+    _init(openPreferences, savedState) {
         super._init(0.5, 'Toggl Track');
 
-        this._entries = [];
-        this._projects = null;
-        this._projectsLoaded = 0;
+        this._data = savedState ?? emptyData(null);
         this._error = null;
-        this._token = null;
-        this._workspaceId = null;
-        this._lastRefresh = 0;
         this._tickId = 0;
         this._dialog = null;
         this._queue = Promise.resolve();
@@ -103,19 +114,24 @@ class TogglIndicator extends PanelMenu.Button {
                 this._updateTime();
                 return GLib.SOURCE_CONTINUE;
             });
-            if (this._error || Date.now() - this._lastRefresh > MENU_REFRESH_MS)
+            if (this._error || Date.now() - this._data.lastRefresh > MENU_REFRESH_MS)
                 this._refresh(true);
         });
 
         this._pollId = GLib.timeout_add_seconds(GLib.PRIORITY_DEFAULT, POLL_SECONDS, () => {
             // Without a token only opening the menu retries, so a locked keyring does not prompt repeatedly.
-            if (this._token)
+            if (this._data.token && this._quotaLeft() > POLL_QUOTA_RESERVE)
                 this._refresh(false);
             return GLib.SOURCE_CONTINUE;
         });
 
         this._render();
-        this._refresh(true);
+        if (Date.now() - this._data.lastRefresh > POLL_SECONDS * 1000)
+            this._refresh(true);
+    }
+
+    get savedState() {
+        return this._data;
     }
 
     // Requests run one after another so a slow refresh cannot overwrite a newer change.
@@ -144,20 +160,20 @@ class TogglIndicator extends PanelMenu.Button {
         const schema = Secret.Schema.new('org.gnome.shell.extensions.toggl-track',
             Secret.SchemaFlags.NONE, {service: Secret.SchemaAttributeType.STRING});
         const token = await Secret.password_lookup(schema, SECRET_ATTRIBUTES, this._cancellable);
-        if (token !== this._token) {
-            this._token = token;
-            this._workspaceId = null;
-            this._entries = [];
-            this._projects = null;
-        }
+        if (token !== this._data.token)
+            this._data = emptyData(token);
     }
 
     async _request(method, path, body = null) {
-        if (!this._token)
+        if (!this._data.token)
             throw new Error(_('API token is missing. Enter it in Settings.'));
 
+        const usesUserQuota = path.startsWith('/me');
+        if (usesUserQuota && this._quotaLeft() <= 0)
+            throw new Error(this._quotaMessage());
+
         const message = Soup.Message.new(method, `${API}${path}`);
-        const credentials = GLib.base64_encode(new TextEncoder().encode(`${this._token}:api_token`));
+        const credentials = GLib.base64_encode(new TextEncoder().encode(`${this._data.token}:api_token`));
         message.request_headers.append('Authorization', `Basic ${credentials}`);
         if (body) {
             message.set_request_body_from_bytes('application/json',
@@ -167,49 +183,68 @@ class TogglIndicator extends PanelMenu.Button {
         const bytes = await this._session.send_and_read_async(
             message, GLib.PRIORITY_DEFAULT, this._cancellable);
         const status = message.get_status();
+        const resetsIn = Number(message.response_headers.get_one('X-Toggl-Quota-Resets-In'));
+        if (usesUserQuota && resetsIn > 0) {
+            this._data.quotaRemaining = status === 402
+                ? 0 : Number(message.response_headers.get_one('X-Toggl-Quota-Remaining') ?? Infinity);
+            this._data.quotaResetAt = Date.now() + resetsIn * 1000;
+        }
         // Elsewhere 403 can mean a missing permission for one entry, not a bad token.
-        if ((status === 401 || status === 403) && path.startsWith('/me')) {
-            this._token = null;
-            this._entries = [];
+        if ((status === 401 || status === 403) && usesUserQuota) {
+            this._data = emptyData(null);
             throw new Error(_('Toggl rejected the API token. Check it in Settings.'));
         }
         if (status === 402 || status === 429)
-            throw new Error(_('Toggl API request limit reached. Try again later.'));
+            throw new Error(usesUserQuota ? this._quotaMessage() : _('Toggl API request limit reached. Try again later.'));
         const text = new TextDecoder().decode(bytes.get_data() ?? new Uint8Array());
         if (status < 200 || status > 299)
             throw new Error(`Toggl API: ${status} ${text.slice(0, 120)}`);
         return method === 'DELETE' ? null : JSON.parse(text);
     }
 
+    _quotaLeft() {
+        return Date.now() < this._data.quotaResetAt ? this._data.quotaRemaining : Infinity;
+    }
+
+    _quotaMessage() {
+        const minutes = Math.ceil((this._data.quotaResetAt - Date.now()) / 60_000);
+        return minutes > 0
+            ? _('Toggl API request limit reached. Resets in %d min.').replace('%d', minutes)
+            : _('Toggl API request limit reached. Try again later.');
+    }
+
+    // Loaded only when a new entry needs it, to save a request on every login.
+    async _defaultWorkspace() {
+        this._data.workspaceId ??= (await this._request('GET', '/me')).default_workspace_id;
+        return this._data.workspaceId;
+    }
+
     _refresh(reloadToken) {
         return this._enqueue(async () => {
             if (reloadToken)
                 await this._loadToken();
-            this._workspaceId ??= (await this._request('GET', '/me')).default_workspace_id;
             const now = new Date();
             const from = encodeURIComponent(dayStart(now, 1 - HISTORY_DAYS).toISOString());
             const to = encodeURIComponent(dayStart(now, 1).toISOString());
-            this._entries = await this._request('GET',
+            this._data.entries = await this._request('GET',
                 `/me/time_entries?meta=true&start_date=${from}&end_date=${to}`) ?? [];
-            this._lastRefresh = Date.now();
+            this._data.lastRefresh = Date.now();
         });
     }
 
     // `start` backdates the entry; by default it starts now.
     _create(source, start = null) {
         return this._enqueue(async () => {
-            const workspaceId = source.workspace_id ?? this._workspaceId;
-            if (!workspaceId)
-                throw new Error(_('Toggl is not loaded yet. Open the menu and try again.'));
+            const workspaceId = source.workspace_id ?? await this._defaultWorkspace();
             const now = new Date();
             const created = await this._request('POST', `/workspaces/${workspaceId}/time_entries`,
                 newEntryBody(source, workspaceId, start ? new Date(start) : now));
             // Toggl stops the previous running entry itself; mirror that without another request.
-            for (const entry of this._entries.filter(isRunning)) {
+            for (const entry of this._data.entries.filter(isRunning)) {
                 entry.stop = now.toISOString();
                 entry.duration = Math.round(elapsedMs(entry, now) / 1000);
             }
-            this._entries.unshift({...created, project_name: source.project_name, project_color: source.project_color});
+            this._data.entries.unshift({...created, project_name: source.project_name, project_color: source.project_color});
         });
     }
 
@@ -224,7 +259,7 @@ class TogglIndicator extends PanelMenu.Button {
 
     async _stop() {
         const error = await this._enqueue(async () => {
-            const running = findRunning(this._entries);
+            const running = findRunning(this._data.entries);
             if (!running)
                 return;
             Object.assign(running, await this._request('PATCH',
@@ -239,19 +274,19 @@ class TogglIndicator extends PanelMenu.Button {
         this._openDialog(entry, (body, project) => this._enqueue(async () => {
             const updated = await this._request('PUT', path, body);
             // A refresh may have replaced the entry objects while the dialog was open.
-            const current = this._entries.find(e => e.id === entry.id);
+            const current = this._data.entries.find(e => e.id === entry.id);
             if (current)
                 Object.assign(current, updated, projectMeta(project));
         }), () => this._enqueue(async () => {
             await this._request('DELETE', path);
-            this._entries = this._entries.filter(e => e.id !== entry.id);
+            this._data.entries = this._data.entries.filter(e => e.id !== entry.id);
         }));
     }
 
     _new() {
         const draft = {
             description: this._input.text.trim(),
-            workspace_id: this._workspaceId,
+            workspace_id: this._data.workspaceId,
             start: new Date().toISOString(),
             duration: -1,
         };
@@ -279,10 +314,15 @@ class TogglIndicator extends PanelMenu.Button {
         dialog.open();
 
         let error = null;
-        if (!this._projects || Date.now() - this._projectsLoaded > PROJECTS_CACHE_MS) {
+        const projectsStale = Date.now() - this._data.projectsLoaded > PROJECTS_CACHE_MS;
+        if (projectsStale || !(entry.workspace_id ?? this._data.workspaceId)) {
             error = await this._enqueue(async () => {
-                this._projects = await this._request('GET', '/me/projects') ?? [];
-                this._projectsLoaded = Date.now();
+                if (!entry.workspace_id)
+                    await this._defaultWorkspace();
+                if (!projectsStale)
+                    return;
+                this._data.projects = await this._request('GET', '/me/projects') ?? [];
+                this._data.projectsLoaded = Date.now();
             });
         }
         if (this._dialog !== dialog)
@@ -291,8 +331,8 @@ class TogglIndicator extends PanelMenu.Button {
             dialog.showError(`${_('Could not load projects')}: ${error}`);
             return;
         }
-        dialog.setProjects((this._projects ?? [])
-            .filter(p => p.workspace_id === entry.workspace_id &&
+        dialog.setProjects((this._data.projects ?? [])
+            .filter(p => p.workspace_id === (entry.workspace_id ?? this._data.workspaceId) &&
                 (p.active !== false || p.id === entry.project_id))
             .sort((a, b) => a.name.localeCompare(b.name)));
     }
@@ -303,14 +343,14 @@ class TogglIndicator extends PanelMenu.Button {
     }
 
     _render() {
-        const running = findRunning(this._entries);
+        const running = findRunning(this._data.entries);
         this._icon.icon_name = running ? 'media-record-symbolic' : 'preferences-system-time-symbolic';
         this._icon.remove_style_class_name(running ? 'toggl-idle' : 'toggl-running');
         this._icon.add_style_class_name(running ? 'toggl-running' : 'toggl-idle');
         this.accessible_name = `Toggl Track: ${running ? _('Timer is running') : _('Timer is not running')}`;
 
         for (const actor of this._signedInActors)
-            actor.visible = !!this._token;
+            actor.visible = !!this._data.token;
         this._errorItem.visible = !!this._error;
         this._errorItem.label.text = this._error ?? '';
 
@@ -328,7 +368,7 @@ class TogglIndicator extends PanelMenu.Button {
 
         this._historyBox.destroy_all_children();
         const now = new Date();
-        for (const group of groupByDay(this._entries, now)) {
+        for (const group of groupByDay(this._data.entries, now)) {
             const header = new St.BoxLayout({style_class: 'toggl-day'});
             header.add_child(new St.Label({text: group.label, x_expand: true}));
             header.add_child(new St.Label({text: formatDuration(group.totalMs), style_class: 'toggl-time'}));
@@ -383,7 +423,7 @@ class TogglIndicator extends PanelMenu.Button {
     }
 
     _updateTime() {
-        const running = findRunning(this._entries);
+        const running = findRunning(this._data.entries);
         if (running && this._timeLabel)
             this._timeLabel.text = formatDuration(elapsedMs(running, new Date()));
     }
@@ -406,11 +446,13 @@ class TogglIndicator extends PanelMenu.Button {
 
 export default class TogglTrackExtension extends Extension {
     enable() {
-        this._indicator = new Indicator(() => this.openPreferences());
+        this._indicator = new Indicator(() => this.openPreferences(), this._savedState);
         Main.panel.addToStatusArea(this.uuid, this._indicator);
     }
 
     disable() {
+        // The shell disables extensions on every screen lock; keeping the data avoids reloading it.
+        this._savedState = this._indicator?.savedState;
         this._indicator?.destroy();
         this._indicator = null;
     }
